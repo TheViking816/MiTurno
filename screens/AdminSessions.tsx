@@ -40,6 +40,7 @@ const AdminSessions: React.FC = () => {
   const [sessions, setSessions] = useState<SessionEdit[]>([]);
   const [historicalEmployees, setHistoricalEmployees] = useState<EmployeeRow[]>([]);
   const [employees, setEmployees] = useState<EmployeeRow[]>([]);
+  const [exporting, setExporting] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [activeLocationId, setActiveLocationId] = useState<string | null>(null);
@@ -76,8 +77,25 @@ const AdminSessions: React.FC = () => {
   const formatHours = (hours: number) => hours.toFixed(2).replace('.', ',');
 
   // PDF export function
-  const handleExportPdf = () => {
-    if (!startDate || !endDate) return;
+  const handleExportPdf = async () => {
+    if (!startDate || !endDate || exporting) return;
+    let identity: { full_name: string; identity_document: string | null; social_security_number: string | null } | null = null;
+    if (selectedEmployeeId) {
+      setExporting(true);
+      try {
+        const { data, error } = await supabase.from('employee_pdf_identity')
+          .select('full_name, identity_document, social_security_number')
+          .eq('employee_id', selectedEmployeeId)
+          .maybeSingle();
+        if (error) throw error;
+        identity = data;
+      } catch {
+        window.alert('No se pudieron consultar los datos de identificación para el PDF.');
+        return;
+      } finally {
+        setExporting(false);
+      }
+    }
     const rangeStart = new Date(`${startDate}T00:00:00`);
     const rangeEnd = new Date(`${endDate}T23:59:59.999`);
     const doc = new jsPDF();
@@ -89,10 +107,15 @@ const AdminSessions: React.FC = () => {
     doc.setFontSize(11);
     doc.text(`Rango: ${rangeLabel}`, 14, 26);
 
-    // If filtering by employee, show employee name
+    let totalsY = 33;
     if (selectedEmployeeId) {
-      const emp = employeeMap.get(selectedEmployeeId);
-      doc.text(`Empleado: ${emp?.name || 'Sin nombre'}`, 14, 33);
+      const name = identity?.full_name || employeeMap.get(selectedEmployeeId)?.name || 'Sin nombre';
+      const fields = [`Empleado: ${name}`];
+      if (identity?.identity_document) fields.push(`DNI/NIE: ${identity.identity_document}`);
+      if (identity?.social_security_number) fields.push(`N.º Seguridad Social: ${identity.social_security_number}`);
+      const lines: string[] = doc.splitTextToSize(fields.join('  |  '), doc.internal.pageSize.getWidth() - 28);
+      doc.text(lines, 14, totalsY);
+      totalsY += 7 + (lines.length - 1) * 5;
     }
 
     // Calculate total hours
@@ -105,7 +128,7 @@ const AdminSessions: React.FC = () => {
       return sum + durationMs / 36e5;
     }, 0);
 
-    doc.text(`Total horas: ${formatHours(totalHours)}h`, 14, selectedEmployeeId ? 40 : 33);
+    doc.text(`Total horas: ${formatHours(totalHours)}h`, 14, totalsY);
 
     // Detail table
     const detailRows = filteredSessions.map((session) => {
@@ -119,7 +142,7 @@ const AdminSessions: React.FC = () => {
         ? new Date(session.clock_out).toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit' })
         : 'En curso';
       return [
-        emp?.name || 'Sin nombre',
+        identity?.full_name || emp?.name || 'Sin nombre',
         clockIn.toLocaleDateString('es-ES'),
         clockIn.toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit' }),
         clockOutLabel,
@@ -128,7 +151,7 @@ const AdminSessions: React.FC = () => {
     });
 
     autoTable(doc, {
-      startY: selectedEmployeeId ? 48 : 40,
+      startY: totalsY + 8,
       margin: { bottom: PDF_FOOTER_MARGIN },
       head: [['Empleado', 'Fecha', 'Entrada', 'Salida', 'Horas']],
       body: detailRows.length ? detailRows : [['Sin registros', '-', '-', '-', '0,00h']]
@@ -421,7 +444,7 @@ const AdminSessions: React.FC = () => {
         {/* PDF Export button */}
         <button
           onClick={handleExportPdf}
-          disabled={loading || !!error || !startDate || !endDate}
+          disabled={loading || exporting || !!error || !startDate || !endDate}
           className="w-full h-14 mt-4 bg-stone-800 dark:bg-stone-700 text-white rounded-2xl font-black text-sm uppercase tracking-widest shadow-lg active:scale-95 transition-all disabled:opacity-50 flex items-center justify-center gap-2"
         >
           <span className="material-symbols-outlined text-xl">picture_as_pdf</span>
